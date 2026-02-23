@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react'
+import { useState, useRef, useMemo } from 'react'
 import './App.css'
 
 const API_URL = 'http://localhost:8000'
@@ -27,16 +27,45 @@ function App() {
   const [uploadProgress, setUploadProgress] = useState(0)
   const [analysis, setAnalysis] = useState(null)
   const [statusMessage, setStatusMessage] = useState(null)
+  const [analysisSummary, setAnalysisSummary] = useState(null)
   const [videoName, setVideoName] = useState('')
   const [canPlay, setCanPlay] = useState(false)
 
   const [searchQuery, setSearchQuery] = useState('')
   const [searching, setSearching] = useState(false)
   const [searchResults, setSearchResults] = useState(null)
+  const [searchMeta, setSearchMeta] = useState(null)
 
   const [dragging, setDragging] = useState(false)
   const fileInputRef = useRef(null)
   const videoRef = useRef(null)
+
+  const summarizedAnalysis = useMemo(() => {
+    if (!analysis || analysis.length === 0) return null
+
+    const map = new Map()
+    analysis.forEach((item) => {
+      if (!item?.object) return
+      const key = item.object.toLowerCase()
+      const existing = map.get(key)
+      if (!existing) {
+        map.set(key, {
+          object: item.object,
+          firstTime: item.time ?? 0,
+          count: 1,
+        })
+      } else {
+        existing.count += 1
+        if (typeof item.time === 'number' && item.time < existing.firstTime) {
+          existing.firstTime = item.time
+        }
+      }
+    })
+
+    if (map.size === 0) return null
+
+    return Array.from(map.values()).sort((a, b) => a.firstTime - b.firstTime)
+  }, [analysis])
 
   // === Upload ===
   const handleFileSelect = (e) => {
@@ -45,6 +74,9 @@ function App() {
       setFile(selected)
       setStatusMessage(null)
       setAnalysis(null)
+      setAnalysisSummary(null)
+      setVideoName('')
+      setCanPlay(false)
     }
   }
 
@@ -56,6 +88,9 @@ function App() {
       setFile(dropped)
       setStatusMessage(null)
       setAnalysis(null)
+      setAnalysisSummary(null)
+      setVideoName('')
+      setCanPlay(false)
     }
   }
 
@@ -66,8 +101,8 @@ function App() {
     setUploadProgress(0)
     setStatusMessage({ type: 'loading', text: 'מעלה ומנתח את הסרטון... זה עשוי לקחת כמה רגעים ⏳' })
     setAnalysis(null)
+    setAnalysisSummary(null)
 
-    // Simulate progress
     const progressInterval = setInterval(() => {
       setUploadProgress(prev => {
         if (prev >= 90) { clearInterval(progressInterval); return 90 }
@@ -91,10 +126,23 @@ function App() {
 
       const data = await response.json()
 
-      setAnalysis(data.analysis)
-      setVideoName(data.filename)
+      const analysisResults = data.analysis || []
+      const summaryInfo = data.summary || null
+      setAnalysis(analysisResults)
+      setAnalysisSummary(summaryInfo)
+      setVideoName(data.filename || '')
       setCanPlay(false)
-      setStatusMessage({ type: 'success', text: '✅ הניתוח הושלם! אפשר לבצע חיפוש במאגר.' })
+
+      const uniqueObjects = summaryInfo?.unique_count ?? new Set(
+        analysisResults
+          .filter((item) => item?.object)
+          .map((item) => item.object.toLowerCase())
+      ).size
+
+      setStatusMessage({
+        type: 'success',
+        text: `✅ הניתוח הושלם! נמצאו ${uniqueObjects} אובייקטים ייחודיים`,
+      })
     } catch (err) {
       clearInterval(progressInterval)
       setStatusMessage({ type: 'error', text: '❌ שגיאה בהעלאת הסרטון. ודא שהשרת פעיל.' })
@@ -110,6 +158,7 @@ function App() {
 
     setSearching(true)
     setSearchResults(null)
+    setSearchMeta(null)
 
     try {
       const response = await fetch(`${API_URL}/search?object=${encodeURIComponent(searchQuery.trim())}`)
@@ -117,6 +166,10 @@ function App() {
 
       const data = await response.json()
       setSearchResults(data.results || [])
+      setSearchMeta({
+        query: data.query || searchQuery.trim(),
+        translated: data.translated_query || '',
+      })
     } catch (err) {
       setStatusMessage({ type: 'error', text: '❌ שגיאה בחיפוש. ודא שהשרת פעיל.' })
     } finally {
@@ -130,17 +183,15 @@ function App() {
 
   return (
     <div className="app">
-      {/* Header */}
       <header className="header">
         <span className="header-icon">🎬</span>
         <h1>Video Search AI</h1>
       </header>
 
       <main className="main-content">
-        {/* Video Player */}
         {videoName && (
-          <section className="upload-section" style={{marginTop: '1rem'}}>
-            <h3 style={{color: '#c4b5fd', marginTop: 0}}>נגן וידאו</h3>
+          <section className="upload-section" style={{ marginTop: '1rem' }}>
+            <h3 style={{ color: '#c4b5fd', marginTop: 0 }}>נגן וידאו</h3>
             <video
               ref={videoRef}
               width={600}
@@ -149,13 +200,13 @@ function App() {
               onLoadedMetadata={() => setCanPlay(true)}
               onError={() => {
                 setCanPlay(false)
-                setStatusMessage({ type: 'error', text: '❌ לא ניתן לטעון את הוידאו (מקודד/נתיב). ודא שהשם תקין וקיים.' })
+                setStatusMessage({ type: 'error', text: '❌ לא ניתן לטעון את הוידאו. ודא שהשם קיים.' })
               }}
-              style={{maxWidth: '100%', borderRadius: 12, border: '1px solid rgba(255,255,255,0.08)'}}
+              style={{ maxWidth: '100%', borderRadius: 12, border: '1px solid rgba(255,255,255,0.08)' }}
             />
           </section>
         )}
-        {/* Upload Section */}
+
         <section className="upload-section">
           <div
             className={`upload-zone ${dragging ? 'dragging' : ''}`}
@@ -221,15 +272,49 @@ function App() {
             </div>
           )}
 
-          {/* Removed analysis list per request: keep only search */}
+          {(analysisSummary?.ai_text || analysisSummary?.text) && (
+            <div className="analysis-summary">
+              <div className="summary-header">
+                <h3>🧠 תובנות מהירות</h3>
+                {analysisSummary?.ai_text && <span className="summary-badge">AI</span>}
+              </div>
+              <p>{analysisSummary?.ai_text || analysisSummary?.text}</p>
+              {analysisSummary.top_objects?.length > 0 && (
+                <div className="summary-tags">
+                  {analysisSummary.top_objects.map((item, i) => (
+                    <span className="summary-tag" key={`${item.object}-${i}`}>
+                      {getObjectEmoji(item.object)} {item.object}
+                      <span className="tag-time">×{item.count}</span>
+                      <span className="tag-time">{item.first_time_label}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {summarizedAnalysis && summarizedAnalysis.length > 0 && (
+            <div className="analysis-section">
+              <h3>🔍 אובייקטים שזוהו בסרטון</h3>
+              <div className="analysis-tags">
+                {summarizedAnalysis.map((item, i) => (
+                  <span className="analysis-tag" key={`${item.object}-${i}`}>
+                    {getObjectEmoji(item.object)} {item.object}
+                    <span className="tag-time">{formatTime(item.firstTime)}</span>
+                    {item.count > 1 && (
+                      <span className="tag-time">×{item.count}</span>
+                    )}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
 
-        {/* Divider */}
         <div className="divider">
           <span>חיפוש במאגר</span>
         </div>
 
-        {/* Search Section */}
         <section className="search-section">
           <div className="search-box">
             <input
@@ -250,12 +335,16 @@ function App() {
           </div>
         </section>
 
-        {/* Search Results */}
         {searchResults !== null && (
           searchResults.length > 0 ? (
             <section className="results-section">
               <div className="results-header">
-                <h2>תוצאות חיפוש: "{searchQuery}"</h2>
+                <h2>
+                  תוצאות חיפוש: "{searchMeta?.query || searchQuery}"
+                  {searchMeta?.translated && searchMeta.translated !== searchMeta.query && (
+                    <span className="translated"> · ({searchMeta.translated})</span>
+                  )}
+                </h2>
                 <span className="results-count">{searchResults.length} תוצאות</span>
               </div>
               <div className="results-grid">
@@ -269,8 +358,8 @@ function App() {
                       🕐 זמן:
                       <span className="time-value">{formatTime(result.time)}</span>
                     </div>
-                    {(videoRef.current && canPlay) ? (
-                      <div style={{marginTop: '0.5rem'}}>
+                    {videoRef.current && canPlay ? (
+                      <div style={{ marginTop: '0.5rem' }}>
                         <button
                           className="search-btn"
                           onClick={() => {
@@ -282,7 +371,7 @@ function App() {
                         </button>
                       </div>
                     ) : (
-                      <div style={{marginTop: '0.5rem'}}>
+                      <div style={{ marginTop: '0.5rem' }}>
                         <button className="search-btn" disabled>
                           קפוץ לזמן (נגן נטען)
                         </button>
@@ -295,7 +384,12 @@ function App() {
           ) : (
             <div className="no-results">
               <div className="icon">🔍</div>
-              <h3>לא נמצאו תוצאות</h3>
+              <h3>
+                לא נמצאו תוצאות עבור "{searchMeta?.query || searchQuery}"
+                {searchMeta?.translated && searchMeta.translated !== searchMeta.query && (
+                  <> · ({searchMeta.translated})</>
+                )}
+              </h3>
               <p>נסה לחפש אובייקט אחר, או העלה סרטון קודם</p>
             </div>
           )

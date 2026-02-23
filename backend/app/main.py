@@ -1,19 +1,19 @@
-from fastapi import FastAPI, UploadFile, File, BackgroundTasks
-from app.database import create_tables
-import shutil
 import os
-from app.analyzer import analyze_video
-from fastapi.staticfiles import StaticFiles
-from app.database import save_detections, search_object
-from fastapi.middleware.cors import CORSMiddleware
+import shutil
 from typing import Optional
-try:
-    from app.translator import translate_to_english
-except Exception:
-    # Fallback: if translator dependency is missing, just use lowercase input
-    def translate_to_english(text: str):
-        return text.lower()
 
+from dotenv import load_dotenv
+from fastapi import FastAPI, UploadFile, File
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from app.ai_summary import generate_ai_summary
+from app.analyzer import analyze_video
+from app.database import create_tables, save_detections, search_object
+from app.summarizer import summarize_detections
+from app.translator import hebrew_to_english
+
+load_dotenv()
 
 app = FastAPI()
 app.add_middleware(
@@ -42,14 +42,11 @@ VIDEO_EXT_MAP = {
 
 
 def ensure_extension(filename: str, content_type: Optional[str]) -> str:
-    # If filename already has an extension, keep it
     base, ext = os.path.splitext(filename)
     if ext:
         return filename
-    # Otherwise, infer from content_type
     if content_type and content_type in VIDEO_EXT_MAP:
         return f"{filename}{VIDEO_EXT_MAP[content_type]}"
-    # Default to .mp4 if unknown
     return f"{filename}.mp4"
 
 
@@ -59,9 +56,8 @@ def root():
 
 
 @app.post("/upload-video")
-async def upload_video(file: UploadFile = File(...), background_tasks: BackgroundTasks = None):
-
-    print("UPLOAD ENDPOINT HIT")  # ← לבדיקה
+async def upload_video(file: UploadFile = File(...)):
+    print("UPLOAD ENDPOINT HIT")
 
     safe_name = ensure_extension(file.filename, getattr(file, "content_type", None))
     file_path = os.path.join(UPLOAD_FOLDER, safe_name)
@@ -69,35 +65,31 @@ async def upload_video(file: UploadFile = File(...), background_tasks: Backgroun
     with open(file_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
 
-    # Schedule analysis in the background to avoid blocking the request
-    def process_video(path: str):
-        try:
-            analysis = analyze_video(path)
-            if analysis:
-                save_detections(analysis)
-        except Exception as e:
-            print(f"Background analyze/save failed: {e}")
+    analysis = analyze_video(file_path)
+    summary = summarize_detections(analysis)
 
-    if background_tasks is not None:
-        background_tasks.add_task(process_video, file_path)
-    else:
-        # Fallback if BackgroundTasks not provided
-        process_video(file_path)
+    ai_text = generate_ai_summary(summary, analysis)
+    summary["ai_text"] = ai_text if ai_text else summary.get("text", "")
+
+    if analysis:
+        save_detections(analysis)
 
     return {
         "filename": safe_name,
-        "processing": True
+        "analysis": analysis,
+        "summary": summary,
     }
 @app.get("/search")
 def search(object: str):
+    term = (object or "").strip()
+    if not term:
+        return {"results": [], "query": "", "translated_query": ""}
 
-    translated = translate_to_english(object)
-
+    translated = hebrew_to_english(term)
     results = search_object(translated)
 
     return {
-        "query": object,
-        "translated": translated,
-        "results": results
+        "results": results,
+        "query": term,
+        "translated_query": translated,
     }
-
