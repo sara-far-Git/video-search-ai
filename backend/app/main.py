@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.ai_summary import generate_ai_summary
 from app.analyzer import analyze_video
-from app.database import create_tables, save_detections, search_object
+from app.database import create_tables, save_detections, search_object, list_videos
 from app.summarizer import summarize_detections
 from app.translator import hebrew_to_english
 
@@ -18,17 +18,17 @@ load_dotenv()
 app = FastAPI()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # לפיתוח בלבד
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+UPLOAD_FOLDER = "uploads"
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
 app.mount("/videos", StaticFiles(directory="uploads"), name="videos")
 
 create_tables()
-
-UPLOAD_FOLDER = "uploads"
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 
 VIDEO_EXT_MAP = {
@@ -57,8 +57,6 @@ def root():
 
 @app.post("/upload-video")
 async def upload_video(file: UploadFile = File(...)):
-    print("UPLOAD ENDPOINT HIT")
-
     safe_name = ensure_extension(file.filename, getattr(file, "content_type", None))
     file_path = os.path.join(UPLOAD_FOLDER, safe_name)
 
@@ -72,13 +70,15 @@ async def upload_video(file: UploadFile = File(...)):
     summary["ai_text"] = ai_text if ai_text else summary.get("text", "")
 
     if analysis:
-        save_detections(analysis)
+        save_detections(analysis, video_name=safe_name)
 
     return {
         "filename": safe_name,
         "analysis": analysis,
         "summary": summary,
     }
+
+
 @app.get("/search")
 def search(object: str):
     term = (object or "").strip()
@@ -93,3 +93,8 @@ def search(object: str):
         "query": term,
         "translated_query": translated,
     }
+
+
+@app.get("/video-list")
+def video_list():
+    return {"videos": list_videos()}
